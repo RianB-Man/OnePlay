@@ -1,0 +1,78 @@
+[package]
+name = "oneplay"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "OnePlay - Lightweight native Windows 11 YouTube Music & local audio player with synced floating lyrics"
+
+[[bin]]
+name = "OnePlay"
+path = "src/main.rs"
+
+[dependencies]
+# Native Win32, WinRT (MediaPlayer/SMTC), Direct2D, DirectWrite, DirectComposition, DWM, DPAPI, Tray, Hotkey
+windows = { version = "0.101", features = [
+    "Foundation",
+    "Foundation_Numerics",
+    "Media",
+    "Media_Core",
+    "Media_Playback",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# HTTP client ringan tanpa OpenSSL (memakai rustls + ring, tanpa aws-lc-sys/CMake)
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# Serialisasi konfigurasi JSON, payload InnerTube, dan response LRCLIB
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Cache disk ringan (lirik LRC, offset per lagu, riwayat/state) tanpa server terpisah
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+# Decode cover album (JPEG/PNG/WebP) untuk Direct2D bitmap & ekstraksi warna aksen dominan
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# Hash SHA-1 untuk autentikasi SAPISIDHASH cookie YouTube Music opsional
+sha1 = "0.11"
+hex = "0.4"
+
+# Error handling ergonomis tanpa unwrap() di jalur normal
+anyhow = "1.0"
+thiserror = "2.0"
+
+# Logging ringan (dapat dinonaktifkan pada build release lewat level filter)
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
