@@ -1,0 +1,25 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+
+# Local runtime state & databases
+*.db
+*.db-wal
+*.db-shm
+config.json
+.env
+.env.*
+
+# Logs & temporary files
+*.log
+*.tmp
+
+# Editor & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
