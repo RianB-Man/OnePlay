@@ -93,13 +93,13 @@ impl Default for AppConfig {
         Self {
             x: 120,
             y: 120,
-            width: 440,
-            height: 520,
-            opacity: 0.85,
+            width: 920,
+            height: 600,
+            opacity: 0.92,
             always_on_top: false,
             click_through: false,
             compact_mode: false,
-            theme: ThemePreset::LiquidGlass,
+            theme: ThemePreset::GlassDark,
             volume: 0.75,
             autostart: false,
             shuffle: false,
@@ -110,7 +110,7 @@ impl Default for AppConfig {
             last_position_ms: 0,
             saved_queue_index: None,
             last_playlist_name: String::new(),
-            config_version: 2,
+            config_version: 3,
             playback_rate: 1.0,
             lyric_font_scale: 1.0,
             spotify_client_id: String::new(),
@@ -164,7 +164,16 @@ impl AppConfig {
                         }
                         if cfg.config_version < 2 {
                             cfg.theme = ThemePreset::LiquidGlass;
-                            cfg.config_version = 2;
+                        }
+                        if cfg.config_version < 3 {
+                            cfg.theme = ThemePreset::GlassDark;
+                            if cfg.width < 760 {
+                                cfg.width = 920;
+                            }
+                            if cfg.height < 540 {
+                                cfg.height = 600;
+                            }
+                            cfg.config_version = 3;
                             let _ = cfg.save();
                         }
                         cfg.clamp_values();
@@ -191,8 +200,8 @@ impl AppConfig {
     }
 
     pub fn clamp_values(&mut self) {
-        self.width = self.width.clamp(300, 1200);
-        self.height = self.height.clamp(110, 1000);
+        self.width = self.width.clamp(300, 2560);
+        self.height = self.height.clamp(110, 1440);
         self.opacity = self.opacity.clamp(0.30, 1.0);
         self.volume = self.volume.clamp(0.0, 1.0);
         self.playback_rate = if self.playback_rate.is_finite() {

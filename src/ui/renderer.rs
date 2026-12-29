@@ -1,19 +1,20 @@
 use anyhow::{Context, Result};
 use windows::core::{w, Interface};
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext,
+    ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES1,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_BRUSH_PROPERTIES, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Direct3D::{
@@ -76,6 +77,7 @@ pub struct InspectedPlaylist {
 #[derive(Debug, Clone)]
 pub enum HitAction {
     SwitchView(ActiveView),
+    ToggleNavMenu,
     ToggleCompact,
     ToggleMaximize,
     HideToTray,
@@ -154,6 +156,7 @@ pub enum HitAction {
 
 pub struct RenderState<'a> {
     pub view: ActiveView,
+    pub nav_menu_open: bool,
     pub compact_mode: bool,
     pub is_maximized: bool,
     pub click_through: bool,
@@ -223,15 +226,17 @@ pub struct D2DRenderer {
     d2d_context: ID2D1DeviceContext,
     dwrite: IDWriteFactory,
     cover_bitmap: Option<ID2D1Bitmap1>,
+    ambient_bitmap: Option<ID2D1Bitmap1>,
     fmt_title: IDWriteTextFormat,
-    fmt_title_lg: IDWriteTextFormat,
+    fmt_title_left_lg: IDWriteTextFormat,
     fmt_sub: IDWriteTextFormat,
-    fmt_sub_center: IDWriteTextFormat,
     fmt_sub_right: IDWriteTextFormat,
     fmt_lyric_active: IDWriteTextFormat,
     fmt_lyric_active_lg: IDWriteTextFormat,
+    fmt_lyric_active_left: IDWriteTextFormat,
     fmt_lyric_inactive: IDWriteTextFormat,
     fmt_lyric_inactive_lg: IDWriteTextFormat,
+    fmt_lyric_inactive_left: IDWriteTextFormat,
     fmt_small_center: IDWriteTextFormat,
     fmt_small_left: IDWriteTextFormat,
     width_px: u32,
@@ -323,11 +328,11 @@ impl D2DRenderer {
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_WORD_WRAPPING_NO_WRAP,
         )?;
-        let fmt_title_lg = create_text_format(
+        let fmt_title_left_lg = create_text_format(
             &dwrite,
-            20.0,
+            18.5,
             DWRITE_FONT_WEIGHT_BOLD,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_WORD_WRAPPING_WRAP,
         )?;
         let fmt_sub = create_text_format(
@@ -335,13 +340,6 @@ impl D2DRenderer {
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_WORD_WRAPPING_NO_WRAP,
-        )?;
-        let fmt_sub_center = create_text_format(
-            &dwrite,
-            13.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_WORD_WRAPPING_NO_WRAP,
         )?;
         let fmt_sub_right = create_text_format(
@@ -365,6 +363,13 @@ impl D2DRenderer {
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_WORD_WRAPPING_WRAP,
         )?;
+        let fmt_lyric_active_left = create_text_format(
+            &dwrite,
+            25.0,
+            DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_WORD_WRAPPING_WRAP,
+        )?;
         let fmt_lyric_inactive = create_text_format(
             &dwrite,
             14.5,
@@ -377,6 +382,13 @@ impl D2DRenderer {
             17.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_WORD_WRAPPING_WRAP,
+        )?;
+        let fmt_lyric_inactive_left = create_text_format(
+            &dwrite,
+            20.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_WORD_WRAPPING_WRAP,
         )?;
         let fmt_small_center = create_text_format(
@@ -405,15 +417,17 @@ impl D2DRenderer {
             d2d_context,
             dwrite,
             cover_bitmap: None,
+            ambient_bitmap: None,
             fmt_title,
-            fmt_title_lg,
+            fmt_title_left_lg,
             fmt_sub,
-            fmt_sub_center,
             fmt_sub_right,
             fmt_lyric_active,
             fmt_lyric_active_lg,
+            fmt_lyric_active_left,
             fmt_lyric_inactive,
             fmt_lyric_inactive_lg,
+            fmt_lyric_inactive_left,
             fmt_small_center,
             fmt_small_left,
             width_px,
@@ -444,6 +458,13 @@ impl D2DRenderer {
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_WORD_WRAPPING_WRAP,
         )?;
+        self.fmt_lyric_active_left = create_text_format(
+            &self.dwrite,
+            25.0 * s,
+            DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_WORD_WRAPPING_WRAP,
+        )?;
         self.fmt_lyric_inactive = create_text_format(
             &self.dwrite,
             14.5 * s,
@@ -458,6 +479,13 @@ impl D2DRenderer {
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_WORD_WRAPPING_WRAP,
         )?;
+        self.fmt_lyric_inactive_left = create_text_format(
+            &self.dwrite,
+            20.0 * s,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_WORD_WRAPPING_WRAP,
+        )?;
         Ok(())
     }
 
@@ -470,6 +498,7 @@ impl D2DRenderer {
     pub fn set_cover(&mut self, cover: Option<&PreparedCover>) {
         let Some(c) = cover else {
             self.cover_bitmap = None;
+            self.ambient_bitmap = None;
             return;
         };
         let props = D2D1_BITMAP_PROPERTIES1 {
@@ -495,6 +524,29 @@ impl D2DRenderer {
         }
         .ok();
         self.cover_bitmap = bmp;
+
+        let expected_ambient_len = (c.ambient_width as usize)
+            .saturating_mul(c.ambient_height as usize)
+            .saturating_mul(4);
+        self.ambient_bitmap = if c.ambient_width > 0
+            && c.ambient_height > 0
+            && c.ambient_bgra_premultiplied.len() >= expected_ambient_len
+        {
+            unsafe {
+                self.d2d_context.CreateBitmap(
+                    D2D_SIZE_U {
+                        width: c.ambient_width,
+                        height: c.ambient_height,
+                    },
+                    Some(c.ambient_bgra_premultiplied.as_ptr() as *const _),
+                    c.ambient_width * 4,
+                    &props,
+                )
+            }
+            .ok()
+        } else {
+            None
+        };
     }
 
     pub fn resize(&mut self, width_px: u32, height_px: u32, dpi: f32) -> Result<()> {
@@ -599,6 +651,12 @@ impl D2DRenderer {
                 radiusX: radius,
                 radiusY: radius,
             };
+            let scrim_brush = self.d2d_context.CreateSolidColorBrush(&theme.scrim, None)?;
+            self.d2d_context.FillRoundedRectangle(&card_rect, &scrim_brush);
+            if !state.compact_mode {
+                self.draw_ambient_cover_backdrop(&card_rect, w, h, theme)?;
+            }
+
             if theme.is_liquid_glass {
                 self.draw_liquid_glass_window_chrome(
                     &card_rect,
@@ -608,40 +666,21 @@ impl D2DRenderer {
                     state.is_maximized,
                     theme,
                 )?;
-            } else {
-                let scrim_brush = self.d2d_context.CreateSolidColorBrush(&theme.scrim, None)?;
-                self.d2d_context.FillRoundedRectangle(&card_rect, &scrim_brush);
+            } else if !state.is_maximized {
+                let bevel_brush = self
+                    .d2d_context
+                    .CreateSolidColorBrush(&theme.card_border, None)?;
+                self.d2d_context.DrawLine(
+                    Vector2 { x: radius, y: inset + 1.0 },
+                    Vector2 { x: (w - radius).max(radius + 4.0), y: inset + 1.0 },
+                    &bevel_brush,
+                    1.0,
+                    None,
+                );
 
-                if !state.is_maximized {
-                    let bevel_brush = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&theme.card_border, None)?;
-                    self.d2d_context.DrawLine(
-                        Vector2 { x: radius, y: inset + 1.0 },
-                        Vector2 { x: (w - radius).max(radius + 4.0), y: inset + 1.0 },
-                        &bevel_brush,
-                        1.0,
-                        None,
-                    );
-
-                    let border_brush = self.d2d_context.CreateSolidColorBrush(&theme.border, None)?;
-                    self.d2d_context
-                        .DrawRoundedRectangle(&card_rect, &border_brush, 1.0, None);
-
-                    let grip_brush = self.d2d_context.CreateSolidColorBrush(&theme.grip, None)?;
-                    let grip_w = 34.0;
-                    let grip_rect = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: (w - grip_w) * 0.5,
-                            top: 6.5,
-                            right: (w + grip_w) * 0.5,
-                            bottom: 9.5,
-                        },
-                        radiusX: 1.5,
-                        radiusY: 1.5,
-                    };
-                    self.d2d_context.FillRoundedRectangle(&grip_rect, &grip_brush);
-                }
+                let border_brush = self.d2d_context.CreateSolidColorBrush(&theme.border, None)?;
+                self.d2d_context
+                    .DrawRoundedRectangle(&card_rect, &border_brush, 1.0, None);
             }
 
             let active_brush = self.d2d_context.CreateSolidColorBrush(&theme.text_active, None)?;
@@ -672,6 +711,8 @@ impl D2DRenderer {
             } else {
                 self.render_top_nav(
                     w,
+                    inset,
+                    radius,
                     state,
                     &active_brush,
                     &muted_brush,
@@ -680,8 +721,9 @@ impl D2DRenderer {
                     &badge_brush,
                 )?;
 
-                let content_top = 52.0;
-                let content_bottom = (h - 86.0).max(content_top + 40.0);
+                let show_tab_row = state.nav_menu_open || state.view != ActiveView::Lyrics;
+                let content_top = if show_tab_row { 70.0 } else { 36.0 };
+                let content_bottom = (h - 74.0).max(content_top + 40.0);
 
                 match state.view {
                     ActiveView::Lyrics => {
@@ -1171,9 +1213,12 @@ impl D2DRenderer {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn render_top_nav(
         &mut self,
         w: f32,
+        inset: f32,
+        radius: f32,
         state: &RenderState<'_>,
         active_brush: &ID2D1SolidColorBrush,
         muted_brush: &ID2D1SolidColorBrush,
@@ -1181,19 +1226,166 @@ impl D2DRenderer {
         accent_brush: &ID2D1SolidColorBrush,
         badge_brush: &ID2D1SolidColorBrush,
     ) -> Result<()> {
-        let y = 15.0;
-        let btn_h = 26.0;
-        let card_border_brush = self.make_card_border_brush(&state.theme)?;
-        let hover_brush = self.make_hover_brush(&state.theme)?;
-        let elevated_brush = self
+        let top_bar_h = 30.0;
+        let top_bar_brush = self
             .d2d_context
-            .CreateSolidColorBrush(&state.theme.surface_elevated, None)?;
+            .CreateSolidColorBrush(&state.theme.player_bar_bg, None)?;
+        self.fill_top_rounded_strip(
+            inset,
+            inset,
+            (w - inset).max(inset + 4.0),
+            top_bar_h,
+            radius,
+            &top_bar_brush,
+        );
+
+        let top_sep_brush = self
+            .d2d_context
+            .CreateSolidColorBrush(&state.theme.border, None)?;
+        self.d2d_context.DrawLine(
+            Vector2 { x: inset + 1.0, y: top_bar_h },
+            Vector2 { x: (w - inset - 1.0).max(inset + 4.0), y: top_bar_h },
+            &top_sep_brush,
+            0.8,
+            None,
+        );
+
+        let header_title = match state.current_track {
+            Some(t) if !t.artist.trim().is_empty() => format!("{} - {}", t.title, t.artist),
+            Some(t) => t.title.clone(),
+            None => "OnePlay".to_string(),
+        };
+        let title_area_w = (w - 92.0).max(80.0);
+        let title_alpha_c = D2D1_COLOR_F {
+            a: (state.theme.text_active.a * 0.90).clamp(0.0, 1.0),
+            ..state.theme.text_active
+        };
+        let title_brush = self
+            .d2d_context
+            .CreateSolidColorBrush(&title_alpha_c, None)?;
+        self.draw_shadowed_text(
+            &header_title,
+            &self.fmt_small_center,
+            46.0,
+            4.5,
+            title_area_w,
+            21.0,
+            &title_brush,
+            shadow_brush,
+        )?;
+
         let accent_fg_brush = self
             .d2d_context
             .CreateSolidColorBrush(&state.theme.accent_fg, None)?;
+        let hover_brush = self.make_hover_brush(&state.theme)?;
+
+        // Tombol tutup ke tray di kanan atas title bar (selalu hadir, minimalis)
+        let hide_rect = D2D_RECT_F {
+            left: (w - 34.0).max(8.0),
+            top: 4.0,
+            right: (w - 8.0).max(16.0),
+            bottom: 26.0,
+        };
+        let hide_hovered = is_hovered(hide_rect, state.hover_pos);
+        if hide_hovered {
+            let danger_b = self
+                .d2d_context
+                .CreateSolidColorBrush(&state.theme.danger, None)?;
+            let rr = D2D1_ROUNDED_RECT {
+                rect: hide_rect,
+                radiusX: 5.0,
+                radiusY: 5.0,
+            };
+            self.d2d_context.FillRoundedRectangle(&rr, &danger_b);
+        }
+        self.hit_zones.push((hide_rect, HitAction::HideToTray));
+        let close_fg = if hide_hovered {
+            &accent_fg_brush
+        } else {
+            muted_brush
+        };
+        let hx = (hide_rect.left + hide_rect.right) * 0.5;
+        let hy = (hide_rect.top + hide_rect.bottom) * 0.5;
+        self.d2d_context.DrawLine(
+            Vector2 { x: hx - 3.8, y: hy - 3.8 },
+            Vector2 { x: hx + 3.8, y: hy + 3.8 },
+            close_fg,
+            1.4,
+            None,
+        );
+        self.d2d_context.DrawLine(
+            Vector2 { x: hx + 3.8, y: hy - 3.8 },
+            Vector2 { x: hx - 3.8, y: hy + 3.8 },
+            close_fg,
+            1.4,
+            None,
+        );
+
+        let show_tab_row = state.nav_menu_open || state.view != ActiveView::Lyrics;
+        if !show_tab_row {
+            // Kontrol panggung minimalis: chevron mini mode di kiri, tombol '...' di kanan
+            let mini_r = D2D_RECT_F {
+                left: 16.0,
+                top: 38.0,
+                right: 44.0,
+                bottom: 66.0,
+            };
+            if is_hovered(mini_r, state.hover_pos) {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: mini_r,
+                    radiusX: 7.0,
+                    radiusY: 7.0,
+                };
+                self.d2d_context.FillRoundedRectangle(&rr, &hover_brush);
+            }
+            self.hit_zones.push((mini_r, HitAction::ToggleCompact));
+            self.draw_chevron_down_icon(
+                mini_r,
+                if is_hovered(mini_r, state.hover_pos) {
+                    active_brush
+                } else {
+                    muted_brush
+                },
+            );
+
+            let menu_r = D2D_RECT_F {
+                left: (w - 46.0).max(52.0),
+                top: 38.0,
+                right: (w - 16.0).max(82.0),
+                bottom: 68.0,
+            };
+            let menu_cx = (menu_r.left + menu_r.right) * 0.5;
+            let menu_cy = (menu_r.top + menu_r.bottom) * 0.5;
+            let menu_circle = D2D1_ELLIPSE {
+                point: Vector2 { x: menu_cx, y: menu_cy },
+                radiusX: 14.0,
+                radiusY: 14.0,
+            };
+            let menu_bg_c = if is_hovered(menu_r, state.hover_pos) {
+                state.theme.surface_hover
+            } else {
+                state.theme.badge_bg
+            };
+            let menu_bg_b = self.d2d_context.CreateSolidColorBrush(&menu_bg_c, None)?;
+            self.d2d_context.FillEllipse(&menu_circle, &menu_bg_b);
+            let card_border_brush = self.make_card_border_brush(&state.theme)?;
+            self.d2d_context
+                .DrawEllipse(&menu_circle, &card_border_brush, 0.9, None);
+            self.hit_zones.push((menu_r, HitAction::ToggleNavMenu));
+            self.draw_dots_icon(menu_r, false, active_brush);
+            return Ok(());
+        }
+
+        // Bar tab penuh saat menu dibuka atau saat berada di Cari / Lokal / Antrean / Atur
+        let y = 37.0;
+        let btn_h = 26.0;
+        let card_border_brush = self.make_card_border_brush(&state.theme)?;
+        let elevated_brush = self
+            .d2d_context
+            .CreateSolidColorBrush(&state.theme.surface_elevated, None)?;
 
         let mut x = 16.0;
-        if w >= 370.0 {
+        if w >= 420.0 {
             let emblem_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: x,
@@ -1210,7 +1402,7 @@ impl D2DRenderer {
             self.draw_cat_brand_mark(x + 13.0, y + 13.0, 14.0, accent_brush);
             x += 32.0;
 
-            if w >= 520.0 {
+            if w >= 580.0 {
                 self.draw_shadowed_text(
                     "OnePlay",
                     &self.fmt_title,
@@ -1332,44 +1524,26 @@ impl D2DRenderer {
             }
         }
 
-        // Kontrol jendela kanan: Mode Ringkas (—), Maximize/Restore, Sembunyi (✕)
-        let hide_rect = D2D_RECT_F {
-            left: w - 42.0,
-            top: y,
-            right: w - 16.0,
-            bottom: y + btn_h,
-        };
+        // Kontrol kanan tab row: Mode Ringkas, Maximize/Restore, & Tutup Menu ('...') saat di Lirik
+        let mut right_edge = w - 16.0;
+        if state.view == ActiveView::Lyrics {
+            let toggle_r = D2D_RECT_F {
+                left: right_edge - 26.0,
+                top: y,
+                right: right_edge,
+                bottom: y + btn_h,
+            };
+            self.draw_pill_bg(toggle_r, accent_brush, HitAction::ToggleNavMenu);
+            self.draw_dots_icon(toggle_r, false, &accent_fg_brush);
+            right_edge -= 30.0;
+        }
+
         let max_rect = D2D_RECT_F {
-            left: w - 72.0,
+            left: right_edge - 26.0,
             top: y,
-            right: w - 46.0,
+            right: right_edge,
             bottom: y + btn_h,
         };
-        let compact_rect = D2D_RECT_F {
-            left: w - 102.0,
-            top: y,
-            right: w - 76.0,
-            bottom: y + btn_h,
-        };
-
-        self.draw_pill_bg(
-            compact_rect,
-            if is_hovered(compact_rect, state.hover_pos) {
-                &hover_brush
-            } else {
-                badge_brush
-            },
-            HitAction::ToggleCompact,
-        );
-        let cy = (compact_rect.top + compact_rect.bottom) * 0.5;
-        self.d2d_context.DrawLine(
-            Vector2 { x: compact_rect.left + 8.0, y: cy },
-            Vector2 { x: compact_rect.right - 8.0, y: cy },
-            muted_brush,
-            1.6,
-            None,
-        );
-
         self.draw_pill_bg(
             max_rect,
             if is_hovered(max_rect, state.hover_pos) {
@@ -1380,42 +1554,24 @@ impl D2DRenderer {
             HitAction::ToggleMaximize,
         );
         self.draw_maximize_icon(max_rect, state.is_maximized, muted_brush);
+        right_edge -= 30.0;
 
-        let hide_hovered = is_hovered(hide_rect, state.hover_pos);
-        let close_hover_brush = if hide_hovered {
-            Some(
-                self.d2d_context
-                    .CreateSolidColorBrush(&state.theme.danger, None)?,
-            )
-        } else {
-            None
+        let compact_rect = D2D_RECT_F {
+            left: right_edge - 26.0,
+            top: y,
+            right: right_edge,
+            bottom: y + btn_h,
         };
         self.draw_pill_bg(
-            hide_rect,
-            close_hover_brush.as_ref().unwrap_or(badge_brush),
-            HitAction::HideToTray,
+            compact_rect,
+            if is_hovered(compact_rect, state.hover_pos) {
+                &hover_brush
+            } else {
+                badge_brush
+            },
+            HitAction::ToggleCompact,
         );
-        let close_fg = if hide_hovered {
-            &accent_fg_brush
-        } else {
-            muted_brush
-        };
-        let hx = (hide_rect.left + hide_rect.right) * 0.5;
-        let hy = (hide_rect.top + hide_rect.bottom) * 0.5;
-        self.d2d_context.DrawLine(
-            Vector2 { x: hx - 4.0, y: hy - 4.0 },
-            Vector2 { x: hx + 4.0, y: hy + 4.0 },
-            close_fg,
-            1.5,
-            None,
-        );
-        self.d2d_context.DrawLine(
-            Vector2 { x: hx + 4.0, y: hy - 4.0 },
-            Vector2 { x: hx - 4.0, y: hy + 4.0 },
-            close_fg,
-            1.5,
-            None,
-        );
+        self.draw_chevron_down_icon(compact_rect, muted_brush);
 
         Ok(())
     }
@@ -1433,7 +1589,7 @@ impl D2DRenderer {
         accent_brush: &ID2D1SolidColorBrush,
         badge_brush: &ID2D1SolidColorBrush,
     ) -> Result<()> {
-        let wide_studio = w >= 740.0 && (bottom - top) >= 280.0;
+        let wide_studio = w >= 620.0 && (bottom - top) >= 220.0;
         if wide_studio {
             self.render_lyrics_studio(
                 w,
@@ -1474,12 +1630,10 @@ impl D2DRenderer {
         accent_brush: &ID2D1SolidColorBrush,
         badge_brush: &ID2D1SolidColorBrush,
     ) -> Result<()> {
-        let left_w = (w * 0.35).clamp(240.0, 360.0);
-        let left_cx = left_w * 0.5 + 10.0;
-        let view_h = bottom - top;
-        let cover_size = (view_h * 0.42).clamp(130.0, 220.0);
-        let cover_top = top + (view_h - cover_size - 132.0).max(16.0) * 0.45;
-        let cover_x = (left_cx - cover_size * 0.5 - 12.0).max(18.0);
+        let view_h = (bottom - top).max(200.0);
+        let cover_size = ((w * 0.31).min(view_h * 0.56)).clamp(150.0, 290.0);
+        let cover_x = (w * 0.055).clamp(28.0, 74.0);
+        let cover_top = top + ((view_h - (cover_size + 78.0)) * 0.44).max(16.0);
         let cover_rect = D2D_RECT_F {
             left: cover_x,
             top: cover_top,
@@ -1487,7 +1641,37 @@ impl D2DRenderer {
             bottom: cover_top + cover_size,
         };
 
-        self.draw_vinyl_cover(cover_rect, 18.0, 28.0, true, state, accent_brush, badge_brush)?;
+        // Bayangan lembut di belakang cover tanpa piringan vinyl
+        let shadow_fill = self.d2d_context.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: if state.theme.player_bar_is_dark { 0.34 } else { 0.14 },
+            },
+            None,
+        )?;
+        let shadow_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: cover_rect.left - 2.0,
+                top: cover_rect.top + 5.0,
+                right: cover_rect.right + 2.0,
+                bottom: cover_rect.bottom + 9.0,
+            },
+            radiusX: 12.0,
+            radiusY: 12.0,
+        };
+        self.d2d_context
+            .FillRoundedRectangle(&shadow_rr, &shadow_fill);
+        self.draw_vinyl_cover(
+            cover_rect,
+            10.0,
+            0.0,
+            false,
+            state,
+            accent_brush,
+            badge_brush,
+        )?;
 
         let title = state
             .current_track
@@ -1502,165 +1686,100 @@ impl D2DRenderer {
                 .unwrap_or("Pilih lagu dari Cari atau Lokal")
         };
 
-        let meta_w = (left_w - 28.0).max(160.0);
-        let meta_x = left_cx - meta_w * 0.5;
-        let title_y = cover_rect.bottom + 18.0;
+        let lyrics_left = (cover_rect.right + (w * 0.065).clamp(38.0, 84.0)).max(w * 0.44);
+        let meta_w = (lyrics_left - cover_x - 20.0).max(cover_size);
+        let title_y = cover_rect.bottom + 16.0;
+        let title_h = if title.len() > 24 { 46.0 } else { 26.0 };
         self.draw_shadowed_text(
             title,
-            &self.fmt_title_lg,
-            meta_x,
+            &self.fmt_title_left_lg,
+            cover_x,
             title_y,
             meta_w,
-            48.0,
+            title_h,
             active_brush,
             shadow_brush,
         )?;
+        let artist_y = title_y + title_h + 2.0;
         self.draw_shadowed_text(
             artist,
-            &self.fmt_sub_center,
-            meta_x,
-            title_y + 46.0,
+            &self.fmt_sub,
+            cover_x,
+            artist_y,
             meta_w,
-            22.0,
+            20.0,
             muted_brush,
             shadow_brush,
         )?;
 
-        if let Some(track) = state.current_track {
-            let src_label = if track.is_local() {
-                "File Lokal PC"
-            } else {
-                "YouTube Music"
-            };
-            let badge_r = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: left_cx - 66.0,
-                    top: title_y + 72.0,
-                    right: left_cx + 66.0,
-                    bottom: title_y + 92.0,
-                },
-                radiusX: 6.0,
-                radiusY: 6.0,
-            };
-            self.d2d_context.FillRoundedRectangle(&badge_r, badge_brush);
-            self.draw_eq_bars(
-                badge_r.rect.left + 10.0,
-                badge_r.rect.top + 10.0,
-                state.is_playing,
-                state.position_ms,
-                accent_brush,
-            );
-            self.draw_shadowed_text(
-                src_label,
-                &self.fmt_small_center,
-                badge_r.rect.left + 22.0,
-                badge_r.rect.top,
-                104.0,
-                20.0,
-                accent_brush,
+        // Kontrol sinkronisasi & kecepatan ringkas di bawah info lagu
+        let off_y = artist_y + 24.0;
+        if off_y + 20.0 <= bottom - 6.0 {
+            self.draw_offset_controls(
+                cover_x,
+                off_y,
+                state,
+                muted_brush,
                 shadow_brush,
-            )?;
-        }
-
-        // Kontrol Offset + Simpan + Kecepatan / Sleep countdown
-        let off_y = title_y + 100.0;
-        let accent_fg_brush = self
-            .d2d_context
-            .CreateSolidColorBrush(&state.theme.accent_fg, None)?;
-        self.draw_offset_controls(
-            left_cx - 108.0,
-            off_y,
-            state,
-            muted_brush,
-            shadow_brush,
-            badge_brush,
-        )?;
-        if state.current_track.is_some() {
-            self.draw_pill_button(
-                D2D_RECT_F {
-                    left: left_cx + 46.0,
-                    top: off_y,
-                    right: left_cx + 110.0,
-                    bottom: off_y + 20.0,
-                },
-                "♥ Simpan",
                 badge_brush,
-                accent_brush,
-                shadow_brush,
-                HitAction::SaveCurrentTrackFavorite,
             )?;
+            let mut next_x = cover_x + 154.0;
+            let accent_fg_brush = self
+                .d2d_context
+                .CreateSolidColorBrush(&state.theme.accent_fg, None)?;
+            let rate_lbl = format_rate(state.playback_rate);
+            let rate_active = (state.playback_rate - 1.0).abs() > 0.02;
+            if next_x + 44.0 <= cover_x + meta_w {
+                self.draw_pill_button(
+                    D2D_RECT_F {
+                        left: next_x,
+                        top: off_y,
+                        right: next_x + 44.0,
+                        bottom: off_y + 20.0,
+                    },
+                    &rate_lbl,
+                    if rate_active { accent_brush } else { badge_brush },
+                    if rate_active { &accent_fg_brush } else { muted_brush },
+                    shadow_brush,
+                    HitAction::CyclePlaybackRate,
+                )?;
+                next_x += 50.0;
+            }
+            if let Some(secs) = state.sleep_remaining_secs {
+                if next_x + 74.0 <= cover_x + meta_w {
+                    let sleep_lbl = format!("Tidur {}:{:02} ×", secs / 60, secs % 60);
+                    self.draw_pill_button(
+                        D2D_RECT_F {
+                            left: next_x,
+                            top: off_y,
+                            right: next_x + 86.0,
+                            bottom: off_y + 20.0,
+                        },
+                        &sleep_lbl,
+                        accent_brush,
+                        &accent_fg_brush,
+                        shadow_brush,
+                        HitAction::CancelSleepTimer,
+                    )?;
+                }
+            }
         }
 
-        let rate_y = off_y + 26.0;
-        let rate_lbl = format_rate(state.playback_rate);
-        let rate_active = (state.playback_rate - 1.0).abs() > 0.02;
-        if let Some(secs) = state.sleep_remaining_secs {
-            let sleep_lbl = format!("Tidur {}:{:02} ×", secs / 60, secs % 60);
-            self.draw_pill_button(
-                D2D_RECT_F {
-                    left: left_cx - 98.0,
-                    top: rate_y,
-                    right: left_cx - 46.0,
-                    bottom: rate_y + 20.0,
-                },
-                &rate_lbl,
-                if rate_active { accent_brush } else { badge_brush },
-                if rate_active { &accent_fg_brush } else { muted_brush },
-                shadow_brush,
-                HitAction::CyclePlaybackRate,
-            )?;
-            self.draw_pill_button(
-                D2D_RECT_F {
-                    left: left_cx - 40.0,
-                    top: rate_y,
-                    right: left_cx + 62.0,
-                    bottom: rate_y + 20.0,
-                },
-                &sleep_lbl,
-                accent_brush,
-                &accent_fg_brush,
-                shadow_brush,
-                HitAction::CancelSleepTimer,
-            )?;
+        let lyrics_right = (w - 28.0).max(lyrics_left + 120.0);
+        let has_lyrics_or_track =
+            state.current_track.is_some() || !matches!(state.lyrics, LyricsContent::NotFound);
+        let note_headroom = if has_lyrics_or_track && view_h >= 270.0 {
+            let note_y = top + (view_h * 0.14).clamp(24.0, 58.0);
+            self.draw_note_icon(lyrics_left + 16.0, note_y, 16.0, active_brush);
+            (view_h * 0.21).clamp(48.0, 88.0)
         } else {
-            self.draw_pill_button(
-                D2D_RECT_F {
-                    left: left_cx - 28.0,
-                    top: rate_y,
-                    right: left_cx + 28.0,
-                    bottom: rate_y + 20.0,
-                },
-                &rate_lbl,
-                if rate_active { accent_brush } else { badge_brush },
-                if rate_active { &accent_fg_brush } else { muted_brush },
-                shadow_brush,
-                HitAction::CyclePlaybackRate,
-            )?;
-        }
+            10.0
+        };
 
-        // Garis pemisah vertikal gradien lembut
-        let div_x = left_w + 18.0;
-        let div_grad = self.make_three_stop_gradient(
-            Vector2 { x: div_x, y: top + 16.0 },
-            Vector2 { x: div_x, y: bottom - 16.0 },
-            D2D1_COLOR_F { a: 0.0, ..state.theme.card_border },
-            state.theme.card_border,
-            D2D1_COLOR_F { a: 0.0, ..state.theme.card_border },
-        )?;
-        self.d2d_context.DrawLine(
-            Vector2 { x: div_x, y: top + 16.0 },
-            Vector2 { x: div_x, y: bottom - 16.0 },
-            &div_grad,
-            1.2,
-            None,
-        );
-
-        let lyrics_left = left_w + 34.0;
-        let lyrics_right = w - 26.0;
         self.render_lyric_lines(
             lyrics_left,
             lyrics_right,
-            top + 10.0,
+            top + note_headroom,
             bottom - 10.0,
             true,
             state,
@@ -1711,7 +1830,7 @@ impl D2DRenderer {
             right: pad + 10.0 + cover_size,
             bottom: top + 12.0 + cover_size,
         };
-        self.draw_vinyl_cover(cover_rect, 8.0, 13.0, false, state, accent_brush, badge_brush)?;
+        self.draw_vinyl_cover(cover_rect, 8.0, 0.0, false, state, accent_brush, badge_brush)?;
 
         let title = state
             .current_track
@@ -1969,17 +2088,21 @@ impl D2DRenderer {
 
         match state.lyrics {
             LyricsContent::Synced { lines, .. } if !lines.is_empty() => {
-                let line_step = if large { 56.0 } else { 44.0 };
-                let row_h = if large { 50.0 } else { 42.0 };
-                let center_y = (top + bottom) * 0.5 - row_h * 0.5;
+                let line_step = if large { 64.0 } else { 44.0 };
+                let row_h = if large { 58.0 } else { 42.0 };
+                let anchor_y = if large {
+                    top + ((bottom - top) * 0.20).clamp(18.0, 96.0)
+                } else {
+                    (top + bottom) * 0.5 - row_h * 0.5
+                };
                 let active_idx = state.active_lyric_idx;
                 let fmt_active = if large {
-                    self.fmt_lyric_active_lg.clone()
+                    self.fmt_lyric_active_left.clone()
                 } else {
                     self.fmt_lyric_active.clone()
                 };
                 let fmt_inactive = if large {
-                    self.fmt_lyric_inactive_lg.clone()
+                    self.fmt_lyric_inactive_left.clone()
                 } else {
                     self.fmt_lyric_inactive.clone()
                 };
@@ -1987,14 +2110,14 @@ impl D2DRenderer {
 
                 for (i, line) in lines.iter().enumerate() {
                     let dy = (i as f32 - state.lyric_scroll_offset) * line_step;
-                    let y = center_y + dy;
-                    if y < top - 60.0 || y > bottom + 14.0 {
+                    let y = anchor_y + dy;
+                    if y < top - 64.0 || y > bottom + 14.0 {
                         continue;
                     }
 
                     let line_rect = D2D_RECT_F {
-                        left: left + 4.0,
-                        top: y - 2.0,
+                        left: left + (if large { 0.0 } else { 4.0 }),
+                        top: y - 4.0,
                         right: right - 4.0,
                         bottom: y + row_h + 2.0,
                     };
@@ -2006,14 +2129,27 @@ impl D2DRenderer {
                     let line_hovered = is_hovered(line_rect, state.hover_pos);
                     let dist = (i as f32 - state.lyric_scroll_offset).abs();
                     let base_alpha = if is_active {
-                        0.60 + 0.40 * state.lyric_highlight_blend
+                        0.66 + 0.34 * state.lyric_highlight_blend
                     } else if line_hovered {
-                        0.96
+                        0.92
+                    } else if large {
+                        if dist <= 1.25 {
+                            0.46
+                        } else {
+                            (0.46 - (dist - 1.0) * 0.11).clamp(0.14, 0.42)
+                        }
                     } else {
                         (0.84 - dist * 0.12).clamp(0.32, 0.78)
                     };
 
-                    if is_active {
+                    if line_hovered && !is_active {
+                        let hover_rr = D2D1_ROUNDED_RECT {
+                            rect: line_rect,
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        };
+                        self.d2d_context.FillRoundedRectangle(&hover_rr, &hover_brush);
+                    } else if !large && is_active {
                         let pill_rr = D2D1_ROUNDED_RECT {
                             rect: line_rect,
                             radiusX: 10.0,
@@ -2025,88 +2161,24 @@ impl D2DRenderer {
                         };
                         let tint_b = self.d2d_context.CreateSolidColorBrush(&tint_c, None)?;
                         self.d2d_context.FillRoundedRectangle(&pill_rr, &tint_b);
-
-                        let border_c = D2D1_COLOR_F {
-                            a: 0.24 * state.lyric_highlight_blend,
-                            ..state.theme.accent
-                        };
-                        let border_b = self.d2d_context.CreateSolidColorBrush(&border_c, None)?;
-                        self.d2d_context
-                            .DrawRoundedRectangle(&pill_rr, &border_b, 1.0, None);
-
-                        let bar_c = D2D1_COLOR_F {
-                            a: 0.92 * state.lyric_highlight_blend,
-                            ..state.theme.accent
-                        };
-                        let bar_brush = self.d2d_context.CreateSolidColorBrush(&bar_c, None)?;
-                        let bar_rr = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: line_rect.left + 4.0,
-                                top: y + 7.0,
-                                right: line_rect.left + 7.0,
-                                bottom: y + row_h - 7.0,
-                            },
-                            radiusX: 1.5,
-                            radiusY: 1.5,
-                        };
-                        self.d2d_context.FillRoundedRectangle(&bar_rr, &bar_brush);
-
-                        let cur_ms = line.time_ms;
-                        let next_ms = lines
-                            .get(i + 1)
-                            .map(|l| l.time_ms)
-                            .unwrap_or_else(|| state.duration_ms.max(cur_ms + 4000));
-                        let adj_pos =
-                            (state.position_ms as i64 - state.lyric_offset_ms as i64).max(0) as u64;
-                        let line_prog = if adj_pos >= cur_ms && next_ms > cur_ms {
-                            ((adj_pos - cur_ms) as f32 / (next_ms - cur_ms) as f32)
-                                .clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        if line_prog > 0.02 {
-                            let pill_w = (line_rect.right - line_rect.left).max(40.0);
-                            let prog_w = (pill_w * 0.45 * line_prog).max(6.0);
-                            let mid_x = (line_rect.left + line_rect.right) * 0.5;
-                            let prog_rr = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: mid_x - prog_w * 0.5,
-                                    top: line_rect.bottom - 3.0,
-                                    right: mid_x + prog_w * 0.5,
-                                    bottom: line_rect.bottom - 1.0,
-                                },
-                                radiusX: 1.0,
-                                radiusY: 1.0,
-                            };
-                            let prog_c = D2D1_COLOR_F {
-                                a: 0.85 * state.lyric_highlight_blend,
-                                ..state.theme.accent
-                            };
-                            let prog_b = self.d2d_context.CreateSolidColorBrush(&prog_c, None)?;
-                            self.d2d_context.FillRoundedRectangle(&prog_rr, &prog_b);
-                        }
-                    } else if line_hovered {
-                        let hover_rr = D2D1_ROUNDED_RECT {
-                            rect: line_rect,
-                            radiusX: 8.0,
-                            radiusY: 8.0,
-                        };
-                        self.d2d_context.FillRoundedRectangle(&hover_rr, &hover_brush);
                     }
 
                     let mut c = if is_active || line_hovered {
+                        state.theme.text_active
+                    } else if large {
                         state.theme.text_active
                     } else {
                         state.theme.text_inactive
                     };
                     c.a = (c.a * base_alpha).clamp(0.0, 1.0);
                     let brush = self.d2d_context.CreateSolidColorBrush(&c, None)?;
+                    let pad_x = if large { 10.0 } else { 12.0 };
                     self.draw_shadowed_text(
                         &line.text,
                         if is_active { &fmt_active } else { &fmt_inactive },
-                        left + 12.0,
+                        left + pad_x,
                         y,
-                        (lw - 24.0).max(60.0),
+                        (lw - pad_x * 2.0).max(60.0),
                         row_h,
                         &brush,
                         shadow_brush,
@@ -2114,23 +2186,23 @@ impl D2DRenderer {
                 }
             }
             LyricsContent::Plain(lines) if !lines.is_empty() => {
-                let line_step = if large { 34.0 } else { 30.0 };
+                let line_step = if large { 36.0 } else { 30.0 };
                 let fmt = if large {
-                    &self.fmt_lyric_inactive_lg
+                    &self.fmt_lyric_inactive_left
                 } else {
                     &self.fmt_lyric_inactive
                 };
                 for (i, line) in lines.iter().enumerate() {
                     let y = top + 6.0 + (i as f32) * line_step - state.plain_scroll_y;
-                    if y < top - 34.0 || y > bottom + 4.0 {
+                    if y < top - 36.0 || y > bottom + 4.0 {
                         continue;
                     }
                     self.draw_shadowed_text(
                         line,
                         fmt,
-                        left,
+                        left + if large { 10.0 } else { 0.0 },
                         y,
-                        lw,
+                        (lw - if large { 12.0 } else { 0.0 }).max(60.0),
                         line_step - 2.0,
                         active_brush,
                         shadow_brush,
@@ -2140,8 +2212,8 @@ impl D2DRenderer {
             LyricsContent::Loading => {
                 self.draw_shadowed_text(
                     "Mengambil lirik...",
-                    &self.fmt_lyric_inactive,
-                    left,
+                    if large { &self.fmt_lyric_inactive_left } else { &self.fmt_lyric_inactive },
+                    left + if large { 10.0 } else { 0.0 },
                     (top + bottom) * 0.5 - 16.0,
                     lw,
                     32.0,
@@ -2154,8 +2226,8 @@ impl D2DRenderer {
                 if state.current_track.is_some() {
                     self.draw_shadowed_text(
                         "Lirik tidak tersedia untuk lagu ini",
-                        &self.fmt_lyric_inactive,
-                        left,
+                        if large { &self.fmt_lyric_inactive_left } else { &self.fmt_lyric_inactive },
+                        left + if large { 10.0 } else { 0.0 },
                         mid_y - 20.0,
                         lw,
                         40.0,
@@ -4297,316 +4369,519 @@ impl D2DRenderer {
         muted_brush: &ID2D1SolidColorBrush,
         shadow_brush: &ID2D1SolidColorBrush,
         accent_brush: &ID2D1SolidColorBrush,
-        elevated_brush: &ID2D1SolidColorBrush,
+        _elevated_brush: &ID2D1SolidColorBrush,
         badge_brush: &ID2D1SolidColorBrush,
         track_brush: &ID2D1SolidColorBrush,
     ) -> Result<()> {
-        let pad = 16.0;
-        let card_border_brush = self.make_card_border_brush(&state.theme)?;
+        let inset = if state.is_maximized { 0.0 } else { 1.0 };
+        let radius = if state.is_maximized {
+            0.0
+        } else {
+            state.theme.corner_radius
+        };
+        let bar_top = h - 72.0;
+        let bar_bottom = (h - inset).max(bar_top + 40.0);
+        let bar_left = inset;
+        let bar_right = (w - inset).max(inset + 60.0);
+
+        let bar_brush = self
+            .d2d_context
+            .CreateSolidColorBrush(&state.theme.player_bar_bg, None)?;
+        self.fill_bottom_rounded_strip(
+            bar_left,
+            bar_top,
+            bar_right,
+            bar_bottom,
+            radius,
+            &bar_brush,
+        );
+
+        let hover_brush = self.make_hover_brush(&state.theme)?;
         let accent_fg_brush = self
             .d2d_context
             .CreateSolidColorBrush(&state.theme.accent_fg, None)?;
-        let deck_r = if state.theme.is_liquid_glass { 18.0 } else { 16.0 };
-        let deck_rect = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: pad,
-                top: h - 80.0,
-                right: w - pad,
-                bottom: h - 10.0,
-            },
-            radiusX: deck_r,
-            radiusY: deck_r,
-        };
-        if state.theme.is_liquid_glass {
-            self.draw_liquid_glass_panel(&deck_rect, elevated_brush, &state.theme, 1.1)?;
-        } else {
-            self.d2d_context.FillRoundedRectangle(&deck_rect, elevated_brush);
-            self.d2d_context
-                .DrawRoundedRectangle(&deck_rect, &card_border_brush, 1.0, None);
-        }
 
-        let bar_left = pad + 12.0;
-        let bar_right = w - pad - 12.0;
-        let bar_y = h - 68.0;
-        let bar_w = (bar_right - bar_left).max(60.0);
+        // Seek bar penuh sepanjang sisi atas player bar
+        let bar_w = (bar_right - bar_left).max(40.0);
         let progress = if state.duration_ms > 0 {
             (state.position_ms as f32 / state.duration_ms as f32).clamp(0.0, 1.0)
         } else {
             0.0
         };
-
         let seek_hit = D2D_RECT_F {
             left: bar_left,
-            top: bar_y - 7.0,
+            top: bar_top - 8.0,
             right: bar_right,
-            bottom: bar_y + 11.0,
+            bottom: bar_top + 10.0,
         };
         self.hit_zones.push((seek_hit, HitAction::SeekBar(seek_hit)));
 
-        let track_r = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
+        let track_rect = D2D_RECT_F {
+            left: bar_left,
+            top: bar_top - 0.5,
+            right: bar_right,
+            bottom: bar_top + 2.5,
+        };
+        self.d2d_context.FillRectangle(&track_rect, track_brush);
+        let fill_x = bar_left + (bar_w * progress).clamp(0.0, bar_w);
+        if fill_x > bar_left {
+            let fill_rect = D2D_RECT_F {
                 left: bar_left,
-                top: bar_y,
-                right: bar_right,
-                bottom: bar_y + 4.0,
-            },
-            radiusX: 2.0,
-            radiusY: 2.0,
-        };
-        self.d2d_context.FillRoundedRectangle(&track_r, track_brush);
-        if progress > 0.0 {
-            let fill_x = bar_left + (bar_w * progress).max(4.0);
-            let fill_r = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: bar_left,
-                    top: bar_y,
-                    right: fill_x,
-                    bottom: bar_y + 4.0,
-                },
-                radiusX: 2.0,
-                radiusY: 2.0,
+                top: bar_top - 0.5,
+                right: fill_x,
+                bottom: bar_top + 2.5,
             };
-            self.d2d_context.FillRoundedRectangle(&fill_r, accent_brush);
-
-            let cy_bar = bar_y + 2.0;
-            let knob = D2D1_ELLIPSE {
-                point: Vector2 { x: fill_x, y: cy_bar },
-                radiusX: if is_hovered(seek_hit, state.hover_pos) { 6.0 } else { 3.5 },
-                radiusY: if is_hovered(seek_hit, state.hover_pos) { 6.0 } else { 3.5 },
-            };
-            self.d2d_context.FillEllipse(&knob, active_brush);
+            self.d2d_context.FillRectangle(&fill_rect, accent_brush);
         }
-
-        let ctrl_y = h - 52.0;
-        self.draw_shadowed_text(
-            &format_ms(state.position_ms),
-            &self.fmt_sub,
-            bar_left,
-            ctrl_y + 7.0,
-            44.0,
-            18.0,
-            muted_brush,
-            shadow_brush,
-        )?;
-        self.draw_shadowed_text(
-            &format_ms(state.duration_ms),
-            &self.fmt_sub_right,
-            bar_right - 44.0,
-            ctrl_y + 7.0,
-            44.0,
-            18.0,
-            muted_brush,
-            shadow_brush,
-        )?;
-
-        let center_x = w * 0.5 - (if w >= 420.0 { 16.0 } else { 0.0 });
-        let hover_brush = self.make_hover_brush(&state.theme)?;
-
-        // Shuffle vector icon
-        let shuf_r = D2D_RECT_F {
-            left: center_x - 86.0,
-            top: ctrl_y + 4.0,
-            right: center_x - 58.0,
-            bottom: ctrl_y + 28.0,
-        };
-        let shuf_bg = if state.shuffle {
-            accent_brush
-        } else if is_hovered(shuf_r, state.hover_pos) {
-            &hover_brush
-        } else {
-            badge_brush
-        };
-        self.draw_pill_bg(shuf_r, shuf_bg, HitAction::ToggleShuffle);
-        self.draw_shuffle_icon(
-            shuf_r,
-            if state.shuffle { &accent_fg_brush } else { muted_brush },
-        );
-
-        // Prev vector icon
-        let prev_r = D2D_RECT_F {
-            left: center_x - 52.0,
-            top: ctrl_y + 2.0,
-            right: center_x - 22.0,
-            bottom: ctrl_y + 30.0,
-        };
-        self.draw_pill_bg(
-            prev_r,
-            if is_hovered(prev_r, state.hover_pos) {
-                &hover_brush
-            } else {
-                badge_brush
-            },
-            HitAction::PrevTrack,
-        );
-        self.draw_skip_icon(prev_r, false, active_brush);
-
-        // Play / Pause circular focal button (halo tunggal hanya saat hover/aktif)
-        let play_r = D2D_RECT_F {
-            left: center_x - 16.0,
-            top: ctrl_y - 1.5,
-            right: center_x + 20.0,
-            bottom: ctrl_y + 33.5,
-        };
-        let play_center = Vector2 {
-            x: (play_r.left + play_r.right) * 0.5,
-            y: (play_r.top + play_r.bottom) * 0.5,
-        };
-        let play_hovered = is_hovered(play_r, state.hover_pos);
-        if play_hovered || state.is_playing {
-            let halo_b = self.d2d_context.CreateSolidColorBrush(
+        let seek_hovered = is_hovered(seek_hit, state.hover_pos);
+        if progress > 0.0 || seek_hovered {
+            let knob_halo = self.d2d_context.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
-                    a: if play_hovered { 0.22 } else { 0.12 },
+                    a: if seek_hovered { 0.34 } else { 0.22 },
                     ..state.theme.accent
                 },
                 None,
             )?;
             let halo_e = D2D1_ELLIPSE {
-                point: play_center,
-                radiusX: 20.5,
-                radiusY: 20.5,
+                point: Vector2 { x: fill_x, y: bar_top + 1.0 },
+                radiusX: if seek_hovered { 9.5 } else { 8.0 },
+                radiusY: if seek_hovered { 9.5 } else { 8.0 },
             };
-            self.d2d_context.FillEllipse(&halo_e, &halo_b);
+            self.d2d_context.FillEllipse(&halo_e, &knob_halo);
+            let knob = D2D1_ELLIPSE {
+                point: Vector2 { x: fill_x, y: bar_top + 1.0 },
+                radiusX: if seek_hovered { 5.8 } else { 4.2 },
+                radiusY: if seek_hovered { 5.8 } else { 4.2 },
+            };
+            self.d2d_context.FillEllipse(&knob, accent_brush);
         }
-        let play_e = D2D1_ELLIPSE {
-            point: play_center,
-            radiusX: 17.0,
-            radiusY: 17.0,
-        };
-        self.d2d_context.FillEllipse(&play_e, accent_brush);
-        if state.theme.is_liquid_glass {
-            let lens_sheen = self.make_three_stop_gradient(
-                Vector2 { x: play_center.x, y: play_center.y - 17.0 },
-                Vector2 { x: play_center.x, y: play_center.y + 17.0 },
-                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.34 },
-                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.05 },
-                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
-            )?;
-            self.d2d_context.FillEllipse(&play_e, &lens_sheen);
-            let lens_rim = self.d2d_context.CreateSolidColorBrush(
-                &state.theme.glass_highlight_top,
-                None,
-            )?;
-            self.d2d_context.DrawEllipse(&play_e, &lens_rim, 0.9, None);
-        }
-        self.hit_zones.push((play_r, HitAction::TogglePlayPause));
-        self.draw_play_pause_icon(play_r, state.is_playing, &accent_fg_brush);
 
-        // Next vector icon
-        let next_r = D2D_RECT_F {
-            left: center_x + 26.0,
-            top: ctrl_y + 2.0,
-            right: center_x + 56.0,
-            bottom: ctrl_y + 30.0,
-        };
-        self.draw_pill_bg(
-            next_r,
-            if is_hovered(next_r, state.hover_pos) {
-                &hover_brush
-            } else {
-                badge_brush
-            },
-            HitAction::NextTrack,
-        );
-        self.draw_skip_icon(next_r, true, active_brush);
+        let row_cy = bar_top + 36.0;
 
-        // Repeat vector icon
-        let rep_r = D2D_RECT_F {
-            left: center_x + 62.0,
-            top: ctrl_y + 4.0,
-            right: center_x + 90.0,
-            bottom: ctrl_y + 28.0,
-        };
-        let rep_bg = if state.repeat != RepeatMode::Off {
-            accent_brush
-        } else if is_hovered(rep_r, state.hover_pos) {
-            &hover_brush
-        } else {
-            badge_brush
-        };
-        self.draw_pill_bg(rep_r, rep_bg, HitAction::CycleRepeat);
-        self.draw_repeat_icon(
-            rep_r,
-            state.repeat,
-            if state.repeat != RepeatMode::Off {
-                &accent_fg_brush
-            } else {
-                muted_brush
-            },
-        );
+        // 1. Zona Kanan: quick view icons + volume slider (dihitung duluan untuk batas aman tengah)
+        let show_quick_views = w >= 720.0;
+        let quick_views_w = if show_quick_views { 132.0 } else { 0.0 };
+        let show_vol = w >= 430.0;
+        let vol_slider_w = if w >= 600.0 { 72.0 } else { 48.0 };
+        let vol_group_w = if show_vol { 24.0 + vol_slider_w + 8.0 } else { 0.0 };
+        let right_margin = 16.0;
+        let right_zone_left = w - right_margin - quick_views_w - vol_group_w;
 
-        if w >= 410.0 {
-            let vol_left = bar_right - 98.0;
-            let vol_right = bar_right - 48.0;
-            let spk_x = vol_left - 12.0;
-            let spk_y = ctrl_y + 16.0;
+        if show_vol {
+            let vol_right = w - right_margin - quick_views_w - if show_quick_views { 10.0 } else { 0.0 };
+            let vol_left = vol_right - vol_slider_w;
+            let spk_x = vol_left - 14.0;
             let spk_hit = D2D_RECT_F {
                 left: spk_x - 10.0,
-                top: ctrl_y + 4.0,
+                top: row_cy - 12.0,
                 right: spk_x + 10.0,
-                bottom: ctrl_y + 28.0,
+                bottom: row_cy + 12.0,
             };
             if is_hovered(spk_hit, state.hover_pos) {
-                let spk_rr = D2D1_ROUNDED_RECT {
+                let rr = D2D1_ROUNDED_RECT {
                     rect: spk_hit,
                     radiusX: 5.0,
                     radiusY: 5.0,
                 };
-                self.d2d_context.FillRoundedRectangle(&spk_rr, &hover_brush);
+                self.d2d_context.FillRoundedRectangle(&rr, &hover_brush);
             }
             self.hit_zones.push((spk_hit, HitAction::ToggleMute));
             self.draw_speaker_icon(
                 spk_x,
-                spk_y,
+                row_cy,
                 state.is_muted,
                 if state.is_muted { accent_brush } else { muted_brush },
             );
 
             let vol_hit = D2D_RECT_F {
                 left: vol_left,
-                top: ctrl_y + 6.0,
+                top: row_cy - 10.0,
                 right: vol_right,
-                bottom: ctrl_y + 26.0,
+                bottom: row_cy + 10.0,
             };
             self.hit_zones.push((vol_hit, HitAction::VolumeBar(vol_hit)));
             let v_track = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: vol_left,
-                    top: ctrl_y + 14.0,
+                    top: row_cy - 1.5,
                     right: vol_right,
-                    bottom: ctrl_y + 18.0,
+                    bottom: row_cy + 1.5,
                 },
-                radiusX: 2.0,
-                radiusY: 2.0,
+                radiusX: 1.5,
+                radiusY: 1.5,
             };
             self.d2d_context.FillRoundedRectangle(&v_track, track_brush);
             let vw = ((vol_right - vol_left) * state.volume.clamp(0.0, 1.0)).max(3.0);
             let v_fill = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: vol_left,
-                    top: ctrl_y + 14.0,
+                    top: row_cy - 1.5,
                     right: vol_left + vw,
-                    bottom: ctrl_y + 18.0,
+                    bottom: row_cy + 1.5,
                 },
-                radiusX: 2.0,
-                radiusY: 2.0,
+                radiusX: 1.5,
+                radiusY: 1.5,
             };
             self.d2d_context.FillRoundedRectangle(
                 &v_fill,
-                if state.is_muted { muted_brush } else { accent_brush },
+                if state.is_muted { muted_brush } else { active_brush },
             );
-            if is_hovered(vol_hit, state.hover_pos) {
-                let knob = D2D1_ELLIPSE {
-                    point: Vector2 {
-                        x: vol_left + vw,
-                        y: ctrl_y + 16.0,
-                    },
-                    radiusX: 5.0,
-                    radiusY: 5.0,
+            let vol_knob = D2D1_ELLIPSE {
+                point: Vector2 { x: vol_left + vw, y: row_cy },
+                radiusX: if is_hovered(vol_hit, state.hover_pos) { 5.0 } else { 3.5 },
+                radiusY: if is_hovered(vol_hit, state.hover_pos) { 5.0 } else { 3.5 },
+            };
+            self.d2d_context.FillEllipse(&vol_knob, active_brush);
+        }
+
+        if show_quick_views {
+            let views = [
+                ActiveView::Lyrics,
+                ActiveView::Search,
+                ActiveView::Local,
+                ActiveView::Queue,
+                ActiveView::Settings,
+            ];
+            let mut vx = w - right_margin - quick_views_w + 4.0;
+            for v in views {
+                let icon_r = D2D_RECT_F {
+                    left: vx,
+                    top: row_cy - 13.0,
+                    right: vx + 24.0,
+                    bottom: row_cy + 13.0,
                 };
-                self.d2d_context.FillEllipse(&knob, active_brush);
+                let hovered = is_hovered(icon_r, state.hover_pos);
+                let active = state.view == v;
+                if hovered || active {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: icon_r,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    };
+                    self.d2d_context.FillRoundedRectangle(&rr, &hover_brush);
+                }
+                self.hit_zones.push((icon_r, HitAction::SwitchView(v)));
+                self.draw_view_quick_icon(
+                    icon_r,
+                    v,
+                    if active {
+                        accent_brush
+                    } else if hovered {
+                        active_brush
+                    } else {
+                        muted_brush
+                    },
+                );
+                if active {
+                    let dot = D2D1_ELLIPSE {
+                        point: Vector2 { x: vx + 12.0, y: row_cy + 10.5 },
+                        radiusX: 1.8,
+                        radiusY: 1.8,
+                    };
+                    self.d2d_context.FillEllipse(&dot, accent_brush);
+                }
+                vx += 26.0;
             }
         }
 
+        // 2. Zona Kiri: mini cover + judul/artis + icon hati (simpan) + icon menu ⋮
+        let mut left_zone_end = 16.0;
+        if w >= 540.0 {
+            let thumb_s = 38.0;
+            let thumb_rect = D2D_RECT_F {
+                left: 16.0,
+                top: row_cy - thumb_s * 0.5,
+                right: 16.0 + thumb_s,
+                bottom: row_cy + thumb_s * 0.5,
+            };
+            self.draw_vinyl_cover(
+                thumb_rect,
+                5.0,
+                0.0,
+                false,
+                state,
+                accent_brush,
+                badge_brush,
+            )?;
+
+            let text_x = thumb_rect.right + 10.0;
+            let actions_w = if state.current_track.is_some() { 50.0 } else { 24.0 };
+            let max_left_block = (w * 0.29).clamp(150.0, 250.0);
+            let text_w = (max_left_block - (text_x - 16.0) - actions_w).clamp(58.0, 158.0);
+            let t_title = state
+                .current_track
+                .map(|t| t.title.as_str())
+                .unwrap_or("OnePlay");
+            let t_artist = state
+                .current_track
+                .map(|t| t.artist.as_str())
+                .unwrap_or("Siap memutar");
+            self.draw_shadowed_text(
+                t_title,
+                &self.fmt_small_left,
+                text_x,
+                row_cy - 15.0,
+                text_w,
+                18.0,
+                active_brush,
+                shadow_brush,
+            )?;
+            self.draw_shadowed_text(
+                t_artist,
+                &self.fmt_sub,
+                text_x,
+                row_cy + 1.0,
+                text_w,
+                16.0,
+                muted_brush,
+                shadow_brush,
+            )?;
+
+            let mut ax = text_x + text_w + 6.0;
+            if state.current_track.is_some() {
+                let fav_r = D2D_RECT_F {
+                    left: ax,
+                    top: row_cy - 12.0,
+                    right: ax + 24.0,
+                    bottom: row_cy + 12.0,
+                };
+                if is_hovered(fav_r, state.hover_pos) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: fav_r,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    };
+                    self.d2d_context.FillRoundedRectangle(&rr, &hover_brush);
+                }
+                self.hit_zones
+                    .push((fav_r, HitAction::SaveCurrentTrackFavorite));
+                self.draw_heart_icon(
+                    fav_r,
+                    false,
+                    if is_hovered(fav_r, state.hover_pos) {
+                        accent_brush
+                    } else {
+                        muted_brush
+                    },
+                );
+                ax += 26.0;
+            }
+
+            let more_r = D2D_RECT_F {
+                left: ax,
+                top: row_cy - 12.0,
+                right: ax + 20.0,
+                bottom: row_cy + 12.0,
+            };
+            if is_hovered(more_r, state.hover_pos) {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: more_r,
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                };
+                self.d2d_context.FillRoundedRectangle(&rr, &hover_brush);
+            }
+            self.hit_zones.push((more_r, HitAction::ToggleNavMenu));
+            self.draw_dots_icon(
+                more_r,
+                true,
+                if state.nav_menu_open || is_hovered(more_r, state.hover_pos) {
+                    active_brush
+                } else {
+                    muted_brush
+                },
+            );
+            left_zone_end = more_r.right + 10.0;
+        }
+
+        // 3. Zona Tengah: Shuffle · Prev · Play/Pause bulat kontras tinggi · Next · Repeat · 0:10 / 3:22
+        let center_min = left_zone_end + 106.0;
+        let center_max = (right_zone_left - 106.0).max(center_min);
+        let center_x = (w * 0.5).clamp(center_min, center_max);
+        let btn_step = if center_max - center_min < 60.0 && w < 520.0 {
+            32.0
+        } else {
+            38.0
+        };
+
+        let shuf_r = D2D_RECT_F {
+            left: center_x - btn_step * 2.0 - 14.0,
+            top: row_cy - 13.0,
+            right: center_x - btn_step * 2.0 + 14.0,
+            bottom: row_cy + 13.0,
+        };
+        if state.shuffle || is_hovered(shuf_r, state.hover_pos) {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: shuf_r,
+                radiusX: 6.0,
+                radiusY: 6.0,
+            };
+            self.d2d_context.FillRoundedRectangle(
+                &rr,
+                if state.shuffle { badge_brush } else { &hover_brush },
+            );
+        }
+        self.hit_zones.push((shuf_r, HitAction::ToggleShuffle));
+        self.draw_shuffle_icon(
+            shuf_r,
+            if state.shuffle {
+                accent_brush
+            } else if is_hovered(shuf_r, state.hover_pos) {
+                active_brush
+            } else {
+                muted_brush
+            },
+        );
+
+        let prev_r = D2D_RECT_F {
+            left: center_x - btn_step - 15.0,
+            top: row_cy - 14.0,
+            right: center_x - btn_step + 15.0,
+            bottom: row_cy + 14.0,
+        };
+        if is_hovered(prev_r, state.hover_pos) {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: prev_r,
+                radiusX: 7.0,
+                radiusY: 7.0,
+            };
+            self.d2d_context.FillRoundedRectangle(&rr, &hover_brush);
+        }
+        self.hit_zones.push((prev_r, HitAction::PrevTrack));
+        self.draw_skip_icon(prev_r, false, active_brush);
+
+        // Tombol Play/Pause bulat kontras tinggi (lingkaran putih terang di tema gelap)
+        let play_radius = 19.0;
+        let play_r = D2D_RECT_F {
+            left: center_x - play_radius,
+            top: row_cy - play_radius,
+            right: center_x + play_radius,
+            bottom: row_cy + play_radius,
+        };
+        let play_center = Vector2 { x: center_x, y: row_cy };
+        let play_hovered = is_hovered(play_r, state.hover_pos);
+        let (play_bg_c, play_fg_c) = if state.theme.player_bar_is_dark {
+            (
+                D2D1_COLOR_F {
+                    r: 0.96,
+                    g: 0.96,
+                    b: 0.98,
+                    a: if play_hovered { 1.0 } else { 0.94 },
+                },
+                D2D1_COLOR_F {
+                    r: 0.08,
+                    g: 0.08,
+                    b: 0.10,
+                    a: 1.0,
+                },
+            )
+        } else {
+            (
+                D2D1_COLOR_F {
+                    r: 0.10,
+                    g: 0.13,
+                    b: 0.20,
+                    a: if play_hovered { 1.0 } else { 0.92 },
+                },
+                D2D1_COLOR_F {
+                    r: 0.98,
+                    g: 0.99,
+                    b: 1.0,
+                    a: 1.0,
+                },
+            )
+        };
+        let play_bg_b = self.d2d_context.CreateSolidColorBrush(&play_bg_c, None)?;
+        let play_fg_b = self.d2d_context.CreateSolidColorBrush(&play_fg_c, None)?;
+        let play_e = D2D1_ELLIPSE {
+            point: play_center,
+            radiusX: play_radius,
+            radiusY: play_radius,
+        };
+        self.d2d_context.FillEllipse(&play_e, &play_bg_b);
+        self.hit_zones.push((play_r, HitAction::TogglePlayPause));
+        self.draw_play_pause_icon(play_r, state.is_playing, &play_fg_b);
+
+        let next_r = D2D_RECT_F {
+            left: center_x + btn_step - 15.0,
+            top: row_cy - 14.0,
+            right: center_x + btn_step + 15.0,
+            bottom: row_cy + 14.0,
+        };
+        if is_hovered(next_r, state.hover_pos) {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: next_r,
+                radiusX: 7.0,
+                radiusY: 7.0,
+            };
+            self.d2d_context.FillRoundedRectangle(&rr, &hover_brush);
+        }
+        self.hit_zones.push((next_r, HitAction::NextTrack));
+        self.draw_skip_icon(next_r, true, active_brush);
+
+        let rep_r = D2D_RECT_F {
+            left: center_x + btn_step * 2.0 - 14.0,
+            top: row_cy - 13.0,
+            right: center_x + btn_step * 2.0 + 14.0,
+            bottom: row_cy + 13.0,
+        };
+        if state.repeat != RepeatMode::Off || is_hovered(rep_r, state.hover_pos) {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: rep_r,
+                radiusX: 6.0,
+                radiusY: 6.0,
+            };
+            self.d2d_context.FillRoundedRectangle(
+                &rr,
+                if state.repeat != RepeatMode::Off {
+                    badge_brush
+                } else {
+                    &hover_brush
+                },
+            );
+        }
+        self.hit_zones.push((rep_r, HitAction::CycleRepeat));
+        self.draw_repeat_icon(
+            rep_r,
+            state.repeat,
+            if state.repeat != RepeatMode::Off {
+                accent_brush
+            } else if is_hovered(rep_r, state.hover_pos) {
+                active_brush
+            } else {
+                muted_brush
+            },
+        );
+
+        let time_x = rep_r.right + 12.0;
+        let time_avail = right_zone_left - time_x - 8.0;
+        if time_avail >= 72.0 {
+            let time_txt = format!("{} / {}", format_ms(state.position_ms), format_ms(state.duration_ms));
+            self.draw_shadowed_text(
+                &time_txt,
+                &self.fmt_sub,
+                time_x,
+                row_cy - 8.0,
+                time_avail.min(92.0),
+                16.0,
+                muted_brush,
+                shadow_brush,
+            )?;
+        } else if w < 540.0 {
+            let time_txt = format_ms(state.position_ms);
+            self.draw_shadowed_text(
+                &time_txt,
+                &self.fmt_sub,
+                14.0,
+                bar_top + 6.0,
+                48.0,
+                16.0,
+                muted_brush,
+                shadow_brush,
+            )?;
+        }
+
+        let _ = accent_fg_brush;
         Ok(())
     }
 
@@ -5238,6 +5513,316 @@ impl D2DRenderer {
             .CreateSolidColorBrush(&theme.surface_hover, None)?)
     }
 
+    unsafe fn draw_ambient_cover_backdrop(
+        &self,
+        card_rect: &D2D1_ROUNDED_RECT,
+        w: f32,
+        h: f32,
+        theme: &ThemeColors,
+    ) -> Result<()> {
+        let Some(ambient) = &self.ambient_bitmap else {
+            return Ok(());
+        };
+        if theme.ambient_opacity <= 0.01 {
+            return Ok(());
+        }
+        let sz = ambient.GetSize();
+        if sz.width <= 0.0 || sz.height <= 0.0 {
+            return Ok(());
+        }
+        let target_w = (card_rect.rect.right - card_rect.rect.left).max(1.0);
+        let target_h = (card_rect.rect.bottom - card_rect.rect.top).max(1.0);
+        let bmp_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let brush_props = D2D1_BRUSH_PROPERTIES {
+            opacity: theme.ambient_opacity.clamp(0.0, 1.0),
+            transform: Matrix3x2 {
+                m11: target_w / sz.width,
+                m12: 0.0,
+                m21: 0.0,
+                m22: target_h / sz.height,
+                m31: card_rect.rect.left,
+                m32: card_rect.rect.top,
+            },
+        };
+        let raw_bmp: &ID2D1Bitmap = ambient;
+        let bmp_brush = self.d2d_context.CreateBitmapBrush(
+            raw_bmp,
+            Some(&bmp_props),
+            Some(&brush_props),
+        )?;
+        self.d2d_context
+            .FillRoundedRectangle(card_rect, &bmp_brush);
+
+        // Skrim kontras adaptif agar teks lirik tetap tajam (WCAG AA) di atas cover terang
+        let vignette = if theme.player_bar_is_dark {
+            self.make_three_stop_gradient(
+                Vector2 { x: 0.0, y: 0.0 },
+                Vector2 { x: w * 0.15, y: h },
+                D2D1_COLOR_F { r: 0.04, g: 0.04, b: 0.05, a: 0.28 },
+                D2D1_COLOR_F { r: 0.04, g: 0.04, b: 0.06, a: 0.36 },
+                D2D1_COLOR_F { r: 0.03, g: 0.03, b: 0.04, a: 0.54 },
+            )?
+        } else {
+            self.make_three_stop_gradient(
+                Vector2 { x: 0.0, y: 0.0 },
+                Vector2 { x: 0.0, y: h },
+                D2D1_COLOR_F { r: 0.97, g: 0.98, b: 1.0, a: 0.72 },
+                D2D1_COLOR_F { r: 0.96, g: 0.97, b: 0.99, a: 0.68 },
+                D2D1_COLOR_F { r: 0.94, g: 0.95, b: 0.98, a: 0.78 },
+            )?
+        };
+        self.d2d_context.FillRoundedRectangle(card_rect, &vignette);
+        Ok(())
+    }
+
+    unsafe fn fill_top_rounded_strip(
+        &self,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        radius: f32,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        let clip = D2D_RECT_F {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        self.d2d_context
+            .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left,
+                top,
+                right,
+                bottom: bottom + radius,
+            },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        self.d2d_context.FillRoundedRectangle(&rr, brush);
+        self.d2d_context.PopAxisAlignedClip();
+    }
+
+    unsafe fn fill_bottom_rounded_strip(
+        &self,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        radius: f32,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        let clip = D2D_RECT_F {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        self.d2d_context
+            .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left,
+                top: top - radius,
+                right,
+                bottom,
+            },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        self.d2d_context.FillRoundedRectangle(&rr, brush);
+        self.d2d_context.PopAxisAlignedClip();
+    }
+
+    unsafe fn draw_chevron_down_icon(&self, rect: D2D_RECT_F, brush: &ID2D1SolidColorBrush) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        self.d2d_context.DrawLine(
+            Vector2 { x: cx - 4.5, y: cy - 2.0 },
+            Vector2 { x: cx, y: cy + 2.5 },
+            brush,
+            1.5,
+            None,
+        );
+        self.d2d_context.DrawLine(
+            Vector2 { x: cx, y: cy + 2.5 },
+            Vector2 { x: cx + 4.5, y: cy - 2.0 },
+            brush,
+            1.5,
+            None,
+        );
+    }
+
+    unsafe fn draw_dots_icon(&self, rect: D2D_RECT_F, vertical: bool, brush: &ID2D1SolidColorBrush) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        for d in [-4.5f32, 0.0, 4.5] {
+            let e = D2D1_ELLIPSE {
+                point: if vertical {
+                    Vector2 { x: cx, y: cy + d }
+                } else {
+                    Vector2 { x: cx + d, y: cy }
+                },
+                radiusX: 1.35,
+                radiusY: 1.35,
+            };
+            self.d2d_context.FillEllipse(&e, brush);
+        }
+    }
+
+    unsafe fn draw_heart_icon(
+        &self,
+        rect: D2D_RECT_F,
+        filled: bool,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5 + 0.5;
+        let s = 6.2;
+        if let Ok(geo) = self.d2d_factory.CreatePathGeometry() {
+            if let Ok(sink) = geo.Open() {
+                sink.BeginFigure(
+                    Vector2 { x: cx, y: cy + s * 0.72 },
+                    D2D1_FIGURE_BEGIN_FILLED,
+                );
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 { x: cx - s * 1.15, y: cy + s * 0.05 },
+                    point2: Vector2 { x: cx - s * 1.05, y: cy - s * 0.92 },
+                    point3: Vector2 { x: cx, y: cy - s * 0.32 },
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 { x: cx + s * 1.05, y: cy - s * 0.92 },
+                    point2: Vector2 { x: cx + s * 1.15, y: cy + s * 0.05 },
+                    point3: Vector2 { x: cx, y: cy + s * 0.72 },
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    if filled {
+                        self.d2d_context.FillGeometry(&geo, brush, None);
+                    } else {
+                        self.d2d_context.DrawGeometry(&geo, brush, 1.35, None);
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn draw_note_icon(&self, cx: f32, cy: f32, size: f32, brush: &ID2D1SolidColorBrush) {
+        let r = size * 0.20;
+        let head = D2D1_ELLIPSE {
+            point: Vector2 { x: cx - r * 0.6, y: cy + r * 1.8 },
+            radiusX: r * 1.15,
+            radiusY: r * 0.85,
+        };
+        self.d2d_context.FillEllipse(&head, brush);
+        let stem_x = cx + r * 0.45;
+        let stem_top = cy - size * 0.48;
+        self.d2d_context.DrawLine(
+            Vector2 { x: stem_x, y: cy + r * 1.7 },
+            Vector2 { x: stem_x, y: stem_top },
+            brush,
+            2.0,
+            None,
+        );
+        self.d2d_context.DrawLine(
+            Vector2 { x: stem_x - 0.3, y: stem_top },
+            Vector2 { x: stem_x + size * 0.34, y: stem_top + size * 0.24 },
+            brush,
+            2.4,
+            None,
+        );
+    }
+
+    unsafe fn draw_view_quick_icon(
+        &self,
+        rect: D2D_RECT_F,
+        view: ActiveView,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        match view {
+            ActiveView::Lyrics => {
+                for (dy, w_half) in [(-4.0f32, 5.5f32), (-0.5, 4.0), (3.0, 5.0)] {
+                    self.d2d_context.DrawLine(
+                        Vector2 { x: cx - 5.5, y: cy + dy },
+                        Vector2 { x: cx - 5.5 + w_half * 2.0, y: cy + dy },
+                        brush,
+                        1.4,
+                        None,
+                    );
+                }
+            }
+            ActiveView::Search => {
+                let lens = D2D1_ELLIPSE {
+                    point: Vector2 { x: cx - 1.5, y: cy - 1.5 },
+                    radiusX: 4.2,
+                    radiusY: 4.2,
+                };
+                self.d2d_context.DrawEllipse(&lens, brush, 1.4, None);
+                self.d2d_context.DrawLine(
+                    Vector2 { x: cx + 1.8, y: cy + 1.8 },
+                    Vector2 { x: cx + 5.5, y: cy + 5.5 },
+                    brush,
+                    1.6,
+                    None,
+                );
+            }
+            ActiveView::Local => {
+                let box_r = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx - 6.0,
+                        top: cy - 3.5,
+                        right: cx + 6.0,
+                        bottom: cy + 4.5,
+                    },
+                    radiusX: 1.5,
+                    radiusY: 1.5,
+                };
+                self.d2d_context.DrawRoundedRectangle(&box_r, brush, 1.35, None);
+                self.d2d_context.DrawLine(
+                    Vector2 { x: cx - 5.5, y: cy - 5.2 },
+                    Vector2 { x: cx - 0.5, y: cy - 5.2 },
+                    brush,
+                    1.4,
+                    None,
+                );
+            }
+            ActiveView::Queue => {
+                for dy in [-4.0f32, 0.0, 4.0] {
+                    self.d2d_context.DrawLine(
+                        Vector2 { x: cx - 5.5, y: cy + dy },
+                        Vector2 { x: cx + 5.5, y: cy + dy },
+                        brush,
+                        1.4,
+                        None,
+                    );
+                }
+            }
+            ActiveView::Settings => {
+                let outer = D2D1_ELLIPSE {
+                    point: Vector2 { x: cx, y: cy },
+                    radiusX: 4.5,
+                    radiusY: 4.5,
+                };
+                let inner = D2D1_ELLIPSE {
+                    point: Vector2 { x: cx, y: cy },
+                    radiusX: 1.7,
+                    radiusY: 1.7,
+                };
+                self.d2d_context.DrawEllipse(&outer, brush, 1.4, None);
+                self.d2d_context.FillEllipse(&inner, brush);
+            }
+        }
+    }
+
     unsafe fn draw_liquid_glass_window_chrome(
         &self,
         card_rect: &D2D1_ROUNDED_RECT,
@@ -5247,9 +5832,6 @@ impl D2DRenderer {
         is_maximized: bool,
         theme: &ThemeColors,
     ) -> Result<()> {
-        let scrim_brush = self.d2d_context.CreateSolidColorBrush(&theme.scrim, None)?;
-        self.d2d_context.FillRoundedRectangle(card_rect, &scrim_brush);
-
         let wash = self.make_three_stop_gradient(
             Vector2 { x: 0.0, y: 0.0 },
             Vector2 { x: w * 0.9, y: h * 0.85 },

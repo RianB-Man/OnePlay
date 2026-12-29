@@ -97,6 +97,7 @@ struct AppWindowState {
     windows_is_light: bool,
     visible: bool,
     view: ActiveView,
+    nav_menu_open: bool,
     renderer: D2DRenderer,
     tray: Option<TrayIcon>,
     worker: BackgroundWorker,
@@ -316,6 +317,7 @@ impl AppWindowState {
 
         let state = RenderState {
             view: self.view,
+            nav_menu_open: self.nav_menu_open,
             compact_mode: self.config.compact_mode,
             is_maximized,
             click_through: self.config.click_through,
@@ -1011,6 +1013,7 @@ impl AppWindowState {
         };
         let next = order[next_idx];
         self.view = next;
+        self.nav_menu_open = true;
         self.keyboard_focus_nav = true;
         self.search_focused = false;
         self.local_filter_focused = false;
@@ -1180,6 +1183,9 @@ impl AppWindowState {
         match action {
             HitAction::SwitchView(v) => {
                 self.view = v;
+                if v == ActiveView::Lyrics {
+                    self.nav_menu_open = false;
+                }
                 self.search_focused = v == ActiveView::Search;
                 self.local_filter_focused = v == ActiveView::Local;
                 self.playlist_input_focused = false;
@@ -1189,8 +1195,17 @@ impl AppWindowState {
                     return;
                 }
             }
+            HitAction::ToggleNavMenu => {
+                if self.view != ActiveView::Lyrics {
+                    self.view = ActiveView::Lyrics;
+                    self.nav_menu_open = true;
+                } else {
+                    self.nav_menu_open = !self.nav_menu_open;
+                }
+            }
             HitAction::OpenLocalFromEmpty => {
                 self.view = ActiveView::Local;
+                self.nav_menu_open = false;
                 self.search_focused = false;
                 self.local_filter_focused = false;
                 self.playlist_input_focused = false;
@@ -2191,6 +2206,7 @@ pub fn run(mut config: AppConfig) -> Result<()> {
         windows_is_light: detect_windows_light_theme(),
         visible: true,
         view: ActiveView::Lyrics,
+        nav_menu_open: false,
         renderer,
         tray,
         worker,
@@ -2529,8 +2545,11 @@ unsafe extern "system" fn wnd_proc(
                         s.search_focused = false;
                         s.local_filter_focused = false;
                         s.playlist_input_focused = false;
+                    } else if s.view == ActiveView::Lyrics && s.nav_menu_open {
+                        s.nav_menu_open = false;
                     } else {
                         s.view = ActiveView::Lyrics;
+                        s.nav_menu_open = false;
                     }
                     s.keyboard_focus_nav = false;
                     s.render_now();
